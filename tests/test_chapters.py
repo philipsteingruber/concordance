@@ -529,3 +529,30 @@ class WasNoteTest(unittest.TestCase):
 
     def test_says_nothing_about_a_chapter_cut_out_of_an_old_one(self):
         self.assertEqual(was_note(self.old, {"title": "Two", "start": 60.0, "end": 900.0}), "")
+
+
+class ProbeCpuSharesTest(unittest.TestCase):
+    boosted = chapters_mod.Config(cwa_url="", cwa_user="", cwa_password="", abs_url="", abs_api_key="",
+                                  calibre_db="/srv/calibre/metadata.db", calibre_root="/srv/calibre",
+                                  rewind_seconds=150, abs_audio_root=("/audiobooks", "/srv/media/audiobooks"),
+                                  aligner_cpu_shares=26192)
+
+    def probe_cpu_shares(self, *flags):
+        seen = {}
+
+        def propose(cfg, client, query):
+            seen["cmd"] = chapters_mod.docker_options(cfg, Path("/state"))
+            return 0
+
+        with unittest.mock.patch.object(chapters_mod.Config, "from_env", return_value=self.boosted), \
+                unittest.mock.patch.object(chapters_mod, "AbsClient"), \
+                unittest.mock.patch.object(chapters_mod, "propose", propose):
+            self.assertEqual(chapters_mod.main(["propose", "7", *flags]), 0)
+        cmd = seen["cmd"]
+        return cmd[cmd.index("--cpu-shares") + 1]
+
+    def test_runs_the_probe_at_default_cpu_priority_when_the_configured_aligner_shares_are_boosted(self):
+        self.assertEqual(self.probe_cpu_shares(), "1024")
+
+    def test_runs_the_probe_at_the_cpu_shares_given_on_the_command_line(self):
+        self.assertEqual(self.probe_cpu_shares("--cpu-shares", "26192"), "26192")

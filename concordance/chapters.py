@@ -45,7 +45,7 @@ from .chaptertitles import (NAMED_HEADS, candidates, display_title, fill_gaps, i
                             merge_repeats, probe_window, renamed_titles)
 from .config import Config, ConfigError, ServiceUnavailable, env_number
 from .matching import load_calibre_isbns, match_pairs, normalise_title
-from .orchestrate import docker_options, state_dir
+from .orchestrate import docker_options, state_dir, with_cpu_shares
 
 MIN_STARTS = 2               # an ABS chapter is split only if it holds at least this many real starts
 MIN_RATIO = 1.5              # ...and the book has at least this many real chapters per ABS chapter
@@ -747,6 +747,10 @@ def restore(cfg: Config, abs_client: AbsClient, query: str, force: bool) -> int:
     return _write(abs_client, book.item_id, book.chapters, saved, f"{book.title} restored", renamed)
 
 
+# Docker's own default weight. The probe runs while you wait on it, often in the daytime.
+DEFAULT_CPU_SHARES = 1024
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="concordance-chapters",
                                  description="Split ABS chapters that contain several of the book's chapters, "
@@ -754,9 +758,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("action", choices=("check", "propose", "apply", "restore"))
     ap.add_argument("book", help="Calibre id or part of the title")
     ap.add_argument("--force", action="store_true", help="apply/restore even if listened to in the last 24 h")
+    ap.add_argument("--cpu-shares", type=int, default=DEFAULT_CPU_SHARES,
+                    help=f"Docker CPU shares for the probe container (default: {DEFAULT_CPU_SHARES}, Docker's "
+                         "default, so an interactive probe never inherits a boosted "
+                         "CONCORDANCE_ALIGNER_CPU_SHARES meant for unattended overnight alignment)")
     args = ap.parse_args(argv)
+    if args.cpu_shares < 2:
+        ap.error("--cpu-shares must be at least 2 (Docker's minimum)")
     try:
-        cfg = Config.from_env()
+        cfg = with_cpu_shares(Config.from_env(), args.cpu_shares)
         client = AbsClient(cfg.abs_url, cfg.abs_api_key)
         if args.action == "check":
             return check(cfg, client, args.book)

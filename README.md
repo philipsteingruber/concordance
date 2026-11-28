@@ -291,6 +291,11 @@ the repository. `check` costs nothing; `propose` is the slow step — measured a
 and a half minutes. A chapter close behind a known one is quick; one the
 estimate has to reach a long way for is not.
 
+The probe container runs at `--cpu-shares 1024`, Docker's default, whatever
+`CONCORDANCE_ALIGNER_CPU_SHARES` says, because you usually run `propose` while
+other things are in use. Pass `--cpu-shares` to give it more weight, for example
+at night.
+
 A book is only touched when it has at least 1.5 times as many real chapters as
 ABS chapters, and only the ABS chapters that contain two or more real chapters
 are rebuilt, together with any short run of slices between them. Detected starts
