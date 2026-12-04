@@ -26,6 +26,12 @@ Every outcome is appended to `<state dir>/runs/align-YYYYMMDD.jsonl`
 (`CONCORDANCE_STATE_DIR`, default `~/.cache/concordance`) for monitoring.
 Dry run by default: `--run` actually starts containers.
 
+`--run` holds an exclusive lock on `<state dir>/runs/align.lock` for the whole
+run and exits with status 4 if another run already holds it, so a run started
+by hand can't overlap a scheduled one. A dry run only checks the lock and
+warns when a run is in progress, since groups that run is aligning still show
+as planned.
+
 Runs on the host (no torch). The worker code is mounted read-only from this
 checkout, so the image doesn't need rebuilding after code changes.
 """
@@ -33,6 +39,7 @@ checkout, so the image doesn't need rebuilding after code changes.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import subprocess
@@ -398,6 +405,38 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     return args
 
 
+LOCK_BUSY = 4   # exit status of --run when another run holds the lock
+
+
+def acquire_run_lock(runs: Path):
+    """Take runs/align.lock exclusively without waiting.
+
+    Returns the open file, which holds the lock until it is closed or the
+    process exits, or None when another run already holds it."""
+    handle = (runs / "align.lock").open("a")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        return None
+    return handle
+
+
+def run_lock_held(runs: Path) -> bool:
+    """True when another process holds runs/align.lock. Probes with a shared
+    lock and releases it at once."""
+    path = runs / "align.lock"
+    if not path.exists():
+        return False
+    with path.open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(handle, fcntl.LOCK_UN)
+    return False
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         args = _parse_args(argv)
@@ -409,6 +448,17 @@ def main(argv: list[str] | None = None) -> int:
     runs = cache_root / "runs"
     runs.mkdir(parents=True, exist_ok=True)
     log_file = runs / f"align-{datetime.now():%Y%m%d}.jsonl"
+
+    run_lock = None   # held until main returns
+    if args.run:
+        run_lock = acquire_run_lock(runs)
+        if run_lock is None:
+            print(f"error: another alignment run holds {runs / 'align.lock'}; not starting",
+                  file=sys.stderr)
+            return LOCK_BUSY
+    elif run_lock_held(runs):
+        print("note: an alignment run is in progress; groups it is aligning still show as planned",
+              file=sys.stderr)
 
     quiet = {"skipped", "fresh"}       # expected outcomes, hidden by --planned-only
 

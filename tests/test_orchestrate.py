@@ -10,7 +10,7 @@ from concordance.calibre import SpineItem
 from concordance.cwa import CwaProgress
 from concordance.cache import GroupKey
 from concordance.config import Config, ConfigError
-from concordance.orchestrate import (Job, aligner_stats, alignment_status, stderr_tail, current_group_index, docker_command,
+from concordance.orchestrate import (LOCK_BUSY, acquire_run_lock, main, run_lock_held, Job, aligner_stats, alignment_status, stderr_tail, current_group_index, docker_command,
                                      fits_before_deadline, group_span, in_progress, memory_wait_until,
                                      no_group_reason, order_jobs, parse_deadline, select_groups,
                                      with_cpu_shares)
@@ -226,6 +226,51 @@ class DeadlineTest(unittest.TestCase):
     def test_stops_waiting_for_memory_at_an_earlier_deadline(self):
         deadline = datetime(2026, 9, 17, 0, 30)
         self.assertEqual(memory_wait_until(self.now, 60, deadline), deadline)
+
+
+class RunLockTest(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.runs = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def hold_lock(self):
+        import fcntl
+        handle = (self.runs / "align.lock").open("a")
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.addCleanup(handle.close)
+
+    def test_takes_the_lock_when_no_other_run_holds_it(self):
+        handle = acquire_run_lock(self.runs)
+        self.assertIsNotNone(handle)
+        handle.close()
+
+    def test_refuses_the_lock_while_another_run_holds_it(self):
+        self.hold_lock()
+        self.assertIsNone(acquire_run_lock(self.runs))
+
+    def test_reports_the_lock_held_while_another_run_holds_it(self):
+        self.hold_lock()
+        self.assertTrue(run_lock_held(self.runs))
+
+    def test_reports_the_lock_free_when_nobody_holds_it(self):
+        (self.runs / "align.lock").touch()
+        self.assertFalse(run_lock_held(self.runs))
+
+    def test_reports_the_lock_free_before_any_run_created_it(self):
+        self.assertFalse(run_lock_held(self.runs))
+
+    def test_a_run_exits_with_the_busy_status_while_another_run_holds_the_lock(self):
+        import os
+        from unittest import mock
+        (self.runs / "runs").mkdir()
+        self.runs = self.runs / "runs"
+        self.hold_lock()
+        with mock.patch.dict(os.environ, {"CONCORDANCE_STATE_DIR": str(self.runs.parent)}):
+            self.assertEqual(main(["--run"]), LOCK_BUSY)
 
 
 if __name__ == "__main__":

@@ -20,12 +20,16 @@ fi
 STATE="${CONCORDANCE_STATE_DIR:-$HOME/.cache/concordance}"
 PYTHON="${CONCORDANCE_PYTHON:-python3}"   # e.g. /path/to/venv/bin/python
 mkdir -p "$STATE/runs"
-exec 9>"$STATE/runs/align.lock"
-flock -n 9 || { echo "$(date -Is) align already running" >> "$STATE/runs/align.log"; exit 0; }
 
+# The orchestrator takes runs/align.lock itself and exits 4 when another run
+# holds it, so a run started by hand and a scheduled one can't overlap.
 {
   echo "=== $(date -Is) align start"
   "$PYTHON" -m concordance.orchestrate --run "$@"
   rc=$?  # capture first: the $(date) below would reset $?
-  echo "=== $(date -Is) align end (exit $rc)"
+  if [ "$rc" -eq 4 ]; then
+    echo "$(date -Is) align already running"
+  else
+    echo "=== $(date -Is) align end (exit $rc)"
+  fi
 } >> "$STATE/runs/align.log" 2>&1
