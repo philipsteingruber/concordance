@@ -129,6 +129,27 @@ class StartTitlesTest(unittest.TestCase):
                                            return_value=[("chap01.html", None, "Chapter One • The Lighthouse")]):
             self.assertEqual(chapters_mod.start_titles(book), ["Chapter 1: The Lighthouse"])
 
+    def test_takes_the_toc_label_when_its_anchor_sits_at_the_top_of_the_file(self):
+        # InDesign exports point every TOC entry at an anchor, even one at the very top,
+        # and set the chapter number as an image, so the label is the only title there is.
+        doc = parse_document('<html><body><p><img src="1-One.jpg"/></p><p id="dest-8"></p>'
+                             "<p>Dawn watch</p><p>" + "The bells rang across the harbour. " * 20
+                             + "</p></body></html>")
+        book = self.book([ChapterStart(8, 0, "", "file")], {8: doc})
+        with unittest.mock.patch.object(chapters_mod, "spine_paths", return_value={"chap01.html": 8}), \
+                unittest.mock.patch.object(chapters_mod, "toc_targets",
+                                           return_value=[("chap01.html", "dest-8", "One")]):
+            self.assertEqual(chapters_mod.start_titles(book), ["Chapter 1"])
+
+    def test_ignores_a_toc_label_whose_anchor_is_deep_inside_the_file(self):
+        doc = parse_document("<html><body><p>" + "The ferry left at dawn. " * 40
+                             + '</p><p id="mid">Later that day</p></body></html>')
+        book = self.book([ChapterStart(8, 0, "", "file")], {8: doc})
+        with unittest.mock.patch.object(chapters_mod, "spine_paths", return_value={"chap01.html": 8}), \
+                unittest.mock.patch.object(chapters_mod, "toc_targets",
+                                           return_value=[("chap01.html", "mid", "Later That Day")]):
+            self.assertEqual(chapters_mod.start_titles(book), [None])
+
     def test_keeps_a_numbered_heading_over_a_toc_that_lists_parts(self):
         book = self.book([ChapterStart(8, 0, "Chapter 4", "heading")])
         with unittest.mock.patch.object(chapters_mod, "spine_paths", return_value={"part2.html": 8}), \

@@ -39,7 +39,7 @@ from .cache import AlignmentCache, manifest_fingerprint
 from .anchor import trim_unnarrated_edges
 from .calibre import SpineItem, load_books, read_spine, spine_file
 from .chapterdetect import (MIN_GAP_CHARS, ChapterStart, _file_start, book_positions, chapter_number,
-                            detect, load_documents, spine_paths, toc_targets)
+                            detect, fragment_offset, load_documents, spine_paths, toc_targets)
 from .chapterprobe import estimate, observed_rate
 from .chaptertitles import (NAMED_HEADS, candidates, display_title, fill_gaps, is_generic, match_starts,
                             merge_repeats, probe_window, renamed_titles)
@@ -480,8 +480,16 @@ def start_titles(book: Book) -> list[str | None]:
         paths = spine_paths(book.book_file)
         for path, fragment, label in toc_targets(book.book_file):
             index = paths.get(path)
-            if fragment is None and index is not None and label and index not in labels:
+            if index is None or not label or index in labels:
+                continue
+            # A label counts only for a target at the top of its file. Many exports
+            # (InDesign's `#_idParaDest-N`) anchor even those, so resolve the anchor.
+            if fragment is None:
                 labels[index] = label
+            elif index in book.docs:
+                offset = fragment_offset(book.docs[index], fragment)
+                if offset is not None and offset < MIN_GAP_CHARS:
+                    labels[index] = label
     except Exception:  # a malformed TOC only costs the better titles
         labels = {}
     out: list[str | None] = []

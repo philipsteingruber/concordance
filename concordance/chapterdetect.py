@@ -246,6 +246,14 @@ def spine_paths(book_file: Path) -> dict[str, int]:
     return out
 
 
+def fragment_offset(doc: Document, fragment: str | None) -> int | None:
+    """Text offset a TOC target points at: 0 for the whole file, None for an id the file lacks."""
+    if fragment is None:
+        return 0
+    element = _element_with_id(doc.body, fragment)
+    return None if element is None else _first_text_at_or_after(doc, element)
+
+
 def _element_with_id(node: Node, target: str) -> Node | None:
     if not node.is_text and node.attrs.get("id") == target:
         return node
