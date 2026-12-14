@@ -79,17 +79,27 @@ class LeadingGlossaryTest(unittest.TestCase):
 CHAPTER = b"<html><body><h1>Chapter 1</h1><p>" + b"word " * 400 + b"</p></body></html>"
 
 
-def write_epub(path, docs):
+def write_epub(path, docs, toc=None):
+    """`toc` is an optional list of (doc index, label) written as an NCX."""
     manifest = "".join(f'<item id="i{n}" href="c{n}.xhtml" media-type="application/xhtml+xml"/>'
                        for n in range(len(docs)))
     spine = "".join(f'<itemref idref="i{n}"/>' for n in range(len(docs)))
+    spine_attrs = ""
+    if toc is not None:
+        manifest += '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>'
+        spine_attrs = ' toc="ncx"'
     with zipfile.ZipFile(path, "w") as zf:
         zf.writestr("META-INF/container.xml",
                     '<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>')
         zf.writestr("content.opf", f"<package><manifest>{manifest}</manifest>"
-                                   f"<spine>{spine}</spine></package>")
+                                   f"<spine{spine_attrs}>{spine}</spine></package>")
         for n, doc in enumerate(docs):
             zf.writestr(f"c{n}.xhtml", doc)
+        if toc is not None:
+            points = "".join(f'<navPoint><navLabel><text>{label}</text></navLabel>'
+                             f'<content src="c{n}.xhtml"/></navPoint>' for n, label in toc)
+            zf.writestr("toc.ncx", f'<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">'
+                                   f"<navMap>{points}</navMap></ncx>")
 
 
 class ReadSpineGlossaryTest(unittest.TestCase):
@@ -179,3 +189,46 @@ class ReadSpineHeadingParagraphTest(unittest.TestCase):
 
     def test_ignores_a_first_paragraph_whose_class_is_not_a_heading(self):
         self.assertEqual(self.flags([CHAPTER, PLAIN_FIRST_PARAGRAPH]), [True, True])
+
+
+# One publisher's front matter: no roles, and headings styled as `<p class="chapter_prelims">`,
+# which nothing recognises, so only the table of contents names these pages.
+BACKLIST = b'<html><body><p class="backlist_body">' + b"Book 1 - The Copper Tide " * 100 + b"</p></body></html>"
+SERIES_BLURB = (b'<html><body><p class="centred_text">'
+                + b"The old empire is falling. The stars are going dark. " * 35 + b"</p></body></html>")
+PRELIMS_CAST = (b'<html><body><p class="chapter_prelims">Dramatis Personae</p><p class="dp_body">'
+                + b"Ilsa Varn, Captain of the Ninth Watch. " * 70 + b"</p></body></html>")
+CAST_HEADING = (b"<html><body><h1>Dramatis Personae</h1><p>"
+                + b"Ilsa Varn, Captain. " * 150 + b"</p></body></html>")
+PROLOGUE = b"<html><body><h1>Prologue</h1><p>" + b"word " * 400 + b"</p></body></html>"
+
+
+class ReadSpineCastListTest(unittest.TestCase):
+    def flags(self, docs, toc=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            epub = Path(tmp) / "book.epub"
+            write_epub(epub, docs, toc)
+            return narrated_flags(read_spine(epub))
+
+    def test_marks_a_leading_cast_list_and_everything_before_it_as_never_narrated(self):
+        self.assertEqual(self.flags([BACKLIST, SERIES_BLURB, CAST_HEADING, CHAPTER]),
+                         [False, False, False, True])
+
+    def test_finds_the_cast_list_by_its_table_of_contents_label(self):
+        toc = [(0, "Backlist"), (1, "The Long Fall: Book Two"),
+               (2, "Dramatis Personae"), (3, "One")]
+        self.assertEqual(self.flags([BACKLIST, SERIES_BLURB, PRELIMS_CAST, CHAPTER], toc),
+                         [False, False, False, True])
+
+    def test_keeps_a_cast_list_after_the_first_chapter_narrated(self):
+        self.assertEqual(self.flags([CHAPTER, CAST_HEADING, CHAPTER]), [True, True, True])
+
+    def test_keeps_a_prologue_before_the_cast_list_narrated(self):
+        self.assertEqual(self.flags([PROLOGUE, CAST_HEADING, CHAPTER]), [True, True, True])
+
+    def test_keeps_a_long_headingless_story_before_the_cast_list_narrated(self):
+        story = b"<html><body><p>" + b"word " * 3_000 + b"</p></body></html>"
+        self.assertEqual(self.flags([story, CAST_HEADING, CHAPTER]), [True, True, True])
+
+    def test_leaves_front_matter_narrated_when_the_book_has_no_cast_list(self):
+        self.assertEqual(self.flags([BACKLIST, SERIES_BLURB, CHAPTER]), [True, True, True])

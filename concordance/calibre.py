@@ -7,12 +7,16 @@ process, so we open it with `mode=ro` and never hold a transaction open.
 from __future__ import annotations
 
 import html
+import posixpath
 import re
 import sqlite3
 import zipfile
 from dataclasses import dataclass, replace
 from pathlib import Path
+from urllib.parse import unquote
 from xml.etree import ElementTree as ET
+
+from .chapterdetect import chapter_number, toc_targets
 
 _TAG = re.compile(r"(?s)<[^>]+>")
 _SCRIPT = re.compile(r"(?s)<(script|style).*?</\1>")
@@ -118,6 +122,58 @@ def _skip_leading_glossaries(items: list[SpineItem], glossaries: set[int]) -> li
             out[pos] = replace(item, narrated=False)
         elif item.narrated and item.is_content:
             break
+    return out
+
+
+# A cast list before the story marks the end of the front matter. Narrators
+# don't read a Dramatis Personae, and the pages ahead of one are front matter
+# too. One publisher's books open with a backlist, a contents page, a title page
+# and a series blurb, none of them narrated and none with a role or a heading
+# this module recognises (headings are `<p class="chapter_prelims">`). The
+# blurb is long enough to count as content, so marking only the cast list would
+# leave it narrated, and trim_unnarrated_edges would then keep the cast list as
+# an interior item: ~1,200 words were crammed into chapter 1's first 200 s
+# (mean -3.78). So the cast list and everything before it are never narrated,
+# but only when no chapter or prologue comes first, and no item long enough to
+# be story: an anthology placed a cast list in front of its last story, after
+# seven stories of 14k-59k chars each with headingless files.
+MAX_FRONT_MATTER_CHARS = 10_000
+_CAST_LIST = re.compile(r"^(?:dramatis personae|cast of characters)\b")
+_STORY_START = re.compile(r"^(?:prologue|prolog)\b")
+
+
+def _skip_before_cast_list(items: list[SpineItem], labels: dict[int, list[str]]) -> list[SpineItem]:
+    """Mark a leading cast list, and every item before it, as never narrated.
+
+    `labels` holds each item's heading and table-of-contents labels, lower-cased.
+    The search stops at the first item labelled as a chapter or prologue, or
+    too long to be front matter, so a cast list placed inside the story is left alone.
+    """
+    for pos, item in enumerate(items):
+        if item.chars >= MAX_FRONT_MATTER_CHARS:
+            return items
+        texts = labels.get(item.index, [])
+        if any(_CAST_LIST.match(t) for t in texts):
+            return [replace(it, narrated=False) if p <= pos else it for p, it in enumerate(items)]
+        if any(_STORY_START.match(t) or chapter_number(t) is not None for t in texts):
+            return items
+    return items
+
+
+def _toc_labels(epub_path: Path) -> dict[str, list[str]]:
+    """Table-of-contents labels by target zip path, lower-cased.
+
+    A missing or unreadable table of contents gives no labels rather than an
+    error: the labels only ever add a signal.
+    """
+    out: dict[str, list[str]] = {}
+    try:
+        targets = toc_targets(epub_path)
+    except (zipfile.BadZipFile, ET.ParseError, KeyError, OSError):
+        return out
+    for path, _fragment, label in targets:
+        if label:
+            out.setdefault(path, []).append(" ".join(label.split()).lower())
     return out
 
 
@@ -272,6 +328,8 @@ def read_spine(epub_path: Path) -> list[SpineItem]:
             }
             items: list[SpineItem] = []
             glossaries: set[int] = set()
+            toc = _toc_labels(epub_path)
+            labels: dict[int, list[str]] = {}
             # An index split across files names itself only in the first one; the
             # rest have no heading. Without carrying the role over, the last of them
             # stays narrated, trim_unnarrated_edges stops there, and the whole index
@@ -293,6 +351,8 @@ def read_spine(epub_path: Path) -> list[SpineItem]:
                 heading = _heading(doc)
                 if heading is not None:
                     in_index = heading == "index"
+                labels[i] = ([heading] if heading else []) + toc.get(
+                    posixpath.normpath(posixpath.join(base, unquote(href))), [])
                 narrated = not (
                     ref.get("linear") == "no"
                     or ref.get("idref") in nav_ids
@@ -303,6 +363,6 @@ def read_spine(epub_path: Path) -> list[SpineItem]:
                 if _GLOSSARY.search(heading or "") or _PRAISE.match(heading or ""):
                     glossaries.add(i)
                 items.append(SpineItem(index=i, href=href, chars=chars, narrated=narrated))
-            return _skip_leading_glossaries(items, glossaries)
+            return _skip_before_cast_list(_skip_leading_glossaries(items, glossaries), labels)
     except (zipfile.BadZipFile, ET.ParseError, KeyError, OSError) as exc:
         raise RuntimeError(f"cannot read EPUB {epub_path.name}: {exc}") from exc
