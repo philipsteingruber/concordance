@@ -16,11 +16,11 @@ It's developed and used against the
 [Calibre-Web NextGen](https://github.com/new-usemame/Calibre-Web-NextGen) fork
 of CWA. Upstream CWA may work but hasn't been tested.
 
-**Status: early alpha, and younger than it looks.** One person's library, one
-Kobo, one Audiobookshelf instance. Writes to real books were switched on
-2026-09-17, for two books, and there have been a handful of unattended nightly
-alignment runs. Everything below is implemented and tested, but "tested" here
-means against one library's quirks.
+**Status: alpha.** One person's library, one Kobo, one Audiobookshelf
+instance. Writes to real books were switched on 2026-09-17. Since then it has
+run unattended every night and every 15 minutes, and has written about a
+thousand positions across a couple of dozen books. Everything below is
+implemented and tested, but "tested" here means against one library's quirks.
 
 Bugs found in the first few days give the flavour: the same audiobook position
 written nine times in a row because a rounded value read as "still ahead"; every
@@ -114,8 +114,9 @@ Load it into your shell for manual runs:
 set -a; . ./.env; set +a
 ```
 
-Or don't, and let `scripts/run.sh` load it for you. It takes a module name and
-passes everything after it straight through:
+Or don't, and let `scripts/run.sh` load it for you. It takes a module name
+(`cli` for `concordance`, `chapters`, `allowlist` for `concordance-allow`, or
+`orchestrate`) and passes everything after it straight through:
 
 ```bash
 scripts/run.sh chapters propose 561
@@ -146,19 +147,23 @@ python3 -m concordance.orchestrate --run --book-id 123
 ```
 
 Each job logs one JSON line with its word count, mean score and peak memory. A
-mean score near zero is good. Below −1 the job is logged as `aligned-low-score`
-and sync ignores the entry.
+mean score near zero is good. Below −1 the job is logged as `aligned-low-score`.
+The entry is still kept: sync judges each position by the score of the words
+within 30 seconds of it, so the good stretches of a low-scoring entry are still
+used and only the bad ones fall back to the `interpolated` tier.
 
 A low score usually means the text was matched to the wrong audio, but not
-always. The other cause is a chapter group whose audio window ended before the
+always. One other cause is a chapter group whose audio window ended before the
 narration did: most of the entry aligns perfectly and the last stretch gets
-crammed against the end, which drags the average down far enough to reject all
-of it. That happens when the chapter list gives a group boundary that's minutes
+crammed against the end, which drags the average down. Another is front matter
+the narrator never reads, crammed into the opening seconds of the first
+chapter. That happens when the chapter list gives a group boundary that's minutes
 off, and `CONCORDANCE_ALIGN_END_SLACK` is what lets the aligner reach past the
 boundary to find the rest. So if a job scores badly, it's worth seeing *where*
-in the entry the score collapses before concluding the mapping is wrong — an
+in the entry the score collapses before concluding the mapping is wrong. An
 entry that's fine for 85% of its length and terrible at the tail is a short
-window, not a mismatch.
+window, and one that's terrible only for its first few minutes is usually
+unread front matter.
 
 ### Schedule it
 
@@ -176,7 +181,9 @@ Alignment starts a job only while at least 5 GB of memory is free
 alignment inside a quiet window, set `CONCORDANCE_ALIGN_DEADLINE` (e.g.
 `06:00`): no job starts after it, and none starts that the measured pace says
 would still be running at it, so a three-hour group can't begin ten minutes
-before. A job already under way is never interrupted.
+before. A job already under way is never interrupted. A manual
+`orchestrate --run` obeys the deadline too, so to align by hand after it has
+passed, add `--deadline ""`.
 
 ## Enabling writes
 
@@ -241,16 +248,19 @@ ever have is decided before the first sync runs.
    book that isn't aligned yet: a position inside a 70-minute slice is placed
    proportionally, so it lands a minute or two out, where a real 10-minute
    chapter lands within about 12 seconds. If `check` says the book qualifies,
-   run `propose`, read what it found, then `apply`.
+   run `propose`, read what it found, then `apply`. `check` also says whether
+   the chapter names are generic (`001`, `<title> - 001`), in which case the
+   same three commands rename them from the ebook.
 4. **Read past the front matter.** Opening the book isn't enough. A position on
    the title page, the table of contents or the dedication is in part of the
    ebook that has no audio to match it, so it belongs to no chapter group, and
-   a book whose only position is there is skipped with `position not in any
-   group`. Page forward until you're in the first real chapter and let the
-   reader save that position.
+   a book whose only position is there is skipped with a `front matter` note
+   telling you to read on into the first chapter. Page forward until you're in
+   the first real chapter and let the reader save that position.
 5. **Get an alignment in before you need it.** The nightly run only plans the
-   chapter group you're in and the next couple, so it does nothing at all for a
-   book you haven't started. Read a chapter and let the next night cover it, or
+   chapter group you're in and enough groups after it to cover the next two
+   hours of audio (`CONCORDANCE_ALIGN_LOOKAHEAD_MINUTES`), so it does nothing at
+   all for a book you haven't started. Read a chapter and let the next night cover it, or
    run it yourself with
    `python3 -m concordance.orchestrate --run --book-id <id>`. Either way, check
    the mean score in `~/.cache/concordance/runs/align-YYYYMMDD.jsonl` before
@@ -275,7 +285,11 @@ and that error grows with the chapter, so a 70-minute slice is roughly seven
 times worse than a real 10-minute chapter.
 
 `concordance-chapters` rebuilds those slices from the ebook's real chapters, one
-book at a time. Doing it once permanently improves every later sync of that
+book at a time. It also renames chapters that are named after their files
+(`001`, `<title> - 001`) using the ebook's own chapter titles, without moving
+any boundary. A file number is often not the chapter number, because credits
+and interludes get files of their own, so each name comes from the ebook
+chapter actually heard at that chapter's start. Doing it once permanently improves every later sync of that
 book, and it reuses chapter times the nightly alignment already found:
 
 ```bash
@@ -302,12 +316,13 @@ are rebuilt, together with any short run of slices between them. Detected starts
 less than `CONCORDANCE_MIN_CHAPTER_SECONDS` apart are dropped, because a mark a
 few seconds after the last one is not something you can navigate by.
 
-**This is the least proven part of Concordance.** On the one book it has been
-run against at scale — 107 chapters, a 12-hour recording, a novel that quotes
-another novel in a different typeface — roughly half the chapters it had to
-locate were confirmed, and the rest were refused rather than guessed. It is
-worth running `check`, then `propose`, then reading the proposal before `apply`,
-which is why they are three separate commands. `restore` puts the old chapter
+**This is the least proven part of Concordance.** It has been applied to about a
+dozen books, splits and renames together. On the hardest of them (107 chapters,
+a 12-hour recording, a novel that quotes another novel in a different typeface)
+roughly half the chapters it had to locate were confirmed, and the rest were
+refused rather than guessed. It is worth running `check`, then `propose`, then
+reading the proposal before `apply`, which is why they are three separate
+commands. `restore` puts the old chapter
 list back if a proposal turns out wrong.
 
 - **Finding chapters in the ebook:** table-of-contents entries that point inside
@@ -414,8 +429,8 @@ research scripts behind the numbers in `docs/`.
   where the audiobook's chapter began with the previous section's narration.
   Positions in a stretch like that are refused rather than trusted, so coverage
   is patchier in practice than "this book is aligned" suggests.
-- `concordance-chapters` has been applied to exactly one book, and trialled on
-  one more. Treat a proposal as something to read, not to rubber-stamp.
+- `concordance-chapters` has been applied to about a dozen books. Treat a
+  proposal as something to read, not to rubber-stamp.
 - It has never run against a library other than the author's. Expect the first
   thing a different library does to be something this hasn't seen.
 
