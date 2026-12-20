@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import bisect
 import json
-import statistics
 import sys
 import time
 from pathlib import Path
@@ -54,12 +53,27 @@ def observed_rate(anchors: list[tuple[int, float]], fallback: float) -> float:
     14.02, against 14.05 measured across the whole narrated span; the error from
     the last gap reaches six minutes by the end of the tail.
 
+    Each gap counts in proportion to the characters it spans. Anchors from two
+    aligned items sit either side of the pause between them, a gap of a couple of
+    characters over several seconds; counted as one vote each, those pauses
+    outnumbered the real gaps and dragged the median to a fraction of the true rate.
+
     `fallback` is the whole-book rate, for a book with no measured pair yet -
     one whose very first chapter failed to confirm.
     """
-    rates = [(b[0] - a[0]) / (b[1] - a[1])
-             for a, b in zip(anchors, anchors[1:]) if b[1] > a[1] and b[0] > a[0]]
-    return statistics.median(rates) if rates else fallback
+    gaps = sorted(((b[0] - a[0]) / (b[1] - a[1]), b[0] - a[0])
+                  for a, b in zip(anchors, anchors[1:]) if b[1] > a[1] and b[0] > a[0])
+    if not gaps:
+        return fallback
+    half = sum(chars for _, chars in gaps) / 2
+    seen = 0
+    for i, (rate, chars) in enumerate(gaps):
+        seen += chars
+        if seen > half:
+            return rate
+        if seen == half:  # an exact split, as with equal gaps: the midpoint, like a plain median
+            return (rate + gaps[i + 1][0]) / 2
+    return gaps[-1][0]
 
 
 def estimate(anchors: list[tuple[int, float]], pos: int, rate: float | None = None,

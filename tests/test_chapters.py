@@ -172,6 +172,55 @@ class StartTitlesTest(unittest.TestCase):
                 unittest.mock.patch.object(chapters_mod, "toc_targets", return_value=[]):
             self.assertEqual(chapters_mod.start_titles(book), ["Chapter 1"])
 
+    def doc(self, text):
+        return parse_document(f"<html><body><p>{text}</p></body></html>")
+
+    def toc_book(self, toc, starts, docs):
+        """`toc` is [(spine, label)]; each spine's file is called f"{spine}.html"."""
+        book = self.book([ChapterStart(s, 0, "", "file") for s in starts], docs)
+        paths = {f"{spine}.html": spine for spine in docs}
+        targets = [(f"{spine}.html", None, label) for spine, label in toc]
+        return book, unittest.mock.patch.object(chapters_mod, "spine_paths", return_value=paths), \
+            unittest.mock.patch.object(chapters_mod, "toc_targets", return_value=targets)
+
+    def test_prefixes_the_toc_part_when_chapter_numbers_restart_in_each_part(self):
+        long = self.doc("The road ran on. " * 200)
+        docs = {10: self.doc(""), 11: long, 12: long, 20: self.doc(""), 21: long}
+        book, paths, toc = self.toc_book([(10, "Part One"), (11, "One"), (12, "Two"), (20, "Part Two"), (21, "One")],
+                                         [11, 12, 21], docs)
+        with paths, toc:
+            self.assertEqual(chapters_mod.start_titles(book),
+                             ["Part One, Chapter 1", "Part One, Chapter 2", "Part Two, Chapter 1"])
+
+    def test_names_an_untitled_chapter_after_the_toc_entry_on_its_divider_page(self):
+        long = self.doc("The road ran on. " * 200)
+        docs = {30: long, 34: self.doc(""), 35: self.doc("An epigraph."), 36: long}
+        book, paths, toc = self.toc_book([(30, "One"), (34, "The Last Watch")], [30, 36], docs)
+        with paths, toc:
+            self.assertEqual(chapters_mod.start_titles(book), ["Chapter 1", "The Last Watch"])
+
+    def test_does_not_name_a_chapter_after_a_part_divider_before_it(self):
+        long = self.doc("The road ran on. " * 200)
+        docs = {10: self.doc(""), 11: long, 12: long}
+        book, paths, toc = self.toc_book([(10, "Part One"), (12, "One")], [11, 12], docs)
+        with paths, toc:
+            self.assertEqual(chapters_mod.start_titles(book), [None, "Chapter 1"])
+
+    def test_does_not_name_the_first_chapter_after_a_front_matter_page(self):
+        long = self.doc("The road ran on. " * 200)
+        docs = {2: self.doc(""), 3: self.doc(""), 11: long}
+        book, paths, toc = self.toc_book([(2, "Cover"), (3, "Title Page")], [11], docs)
+        with paths, toc:
+            self.assertEqual(chapters_mod.start_titles(book), [None])
+
+    def test_does_not_carry_a_divider_entry_past_another_toc_entry(self):
+        long = self.doc("The road ran on. " * 200)
+        docs = {30: long, 34: self.doc(""), 35: self.doc(""), 36: long}
+        book, paths, toc = self.toc_book([(30, "One"), (34, "A Note on Dates"), (35, "The Last Watch")],
+                                         [30, 36], docs)
+        with paths, toc:
+            self.assertEqual(chapters_mod.start_titles(book), ["Chapter 1", "The Last Watch"])
+
 
 class RenumberCacheTest(unittest.TestCase):
     """The rename that keeps an aligned group valid after its chapters are renumbered."""
@@ -449,6 +498,24 @@ class TailEstimateTest(unittest.TestCase):
 
     def test_falls_back_when_no_pair_of_anchors_can_give_a_rate(self):
         self.assertEqual(observed_rate([(0, 0.0)], 14.4), 14.4)
+
+    def test_barely_counts_the_pause_between_two_aligned_items(self):
+        """Each aligned item gives an anchor at both ends, so the gap from one item's
+        last word to the next item's first is two characters over seconds of silence."""
+        anchors = [(0, 0.0), (1000, 100.0), (1002, 107.0), (2002, 207.0), (2004, 214.0)]
+        self.assertAlmostEqual(observed_rate(anchors, 99.0), 10.0)
+
+
+class StartAnchorTest(unittest.TestCase):
+    def test_puts_the_start_of_the_audio_at_the_first_narrated_chapter(self):
+        """Front matter before it (cast lists, backlists) is never read aloud."""
+        book = types.SimpleNamespace(starts=[ChapterStart(11, 0, "", "file")], positions={11: 10_000},
+                                     pos=lambda s: 10_000 + s.offset)
+        self.assertEqual(chapters_mod.start_anchor(book), (10_000, 0.0))
+
+    def test_falls_back_to_the_first_character_when_no_chapter_was_found(self):
+        book = types.SimpleNamespace(starts=[], positions={}, pos=lambda s: 0)
+        self.assertEqual(chapters_mod.start_anchor(book), (0, 0.0))
 
 
 class ProbeTest(unittest.TestCase):

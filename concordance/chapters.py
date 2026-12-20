@@ -38,8 +38,8 @@ from .absclient import AbsClient, Chapter
 from .cache import AlignmentCache, manifest_fingerprint
 from .anchor import trim_unnarrated_edges
 from .calibre import SpineItem, load_books, read_spine, spine_file
-from .chapterdetect import (MIN_GAP_CHARS, ChapterStart, _file_start, book_positions, chapter_number,
-                            detect, fragment_offset, load_documents, spine_paths, toc_targets)
+from .chapterdetect import (_PART, MIN_CONTENT_CHARS, MIN_GAP_CHARS, ChapterStart, _file_start, book_positions,
+                            chapter_number, detect, fragment_offset, load_documents, spine_paths, toc_targets)
 from .chapterprobe import estimate, observed_rate
 from .chaptertitles import (NAMED_HEADS, candidates, display_title, fill_gaps, is_generic, match_starts,
                             merge_repeats, probe_window, renamed_titles)
@@ -476,11 +476,17 @@ def start_titles(book: Book) -> list[str | None]:
     a position is exactly the kind of number renaming exists to avoid.
     """
     labels: dict[int, str] = {}
+    parts: dict[int, str] = {}
     try:
         paths = spine_paths(book.book_file)
+        entries: list[tuple[int, str]] = []
+        targeted: set[int] = set()
         for path, fragment, label in toc_targets(book.book_file):
             index = paths.get(path)
-            if index is None or not label or index in labels:
+            if index is None or not label:
+                continue
+            targeted.add(index)
+            if index in labels:
                 continue
             # A label counts only for a target at the top of its file. Many exports
             # (InDesign's `#_idParaDest-N`) anchor even those, so resolve the anchor.
@@ -490,8 +496,11 @@ def start_titles(book: Book) -> list[str | None]:
                 offset = fragment_offset(book.docs[index], fragment)
                 if offset is not None and offset < MIN_GAP_CHARS:
                     labels[index] = label
+            if labels.get(index) == label:
+                entries.append((index, label))
+        labels, parts = _toc_structure(book, entries, targeted, labels)
     except Exception:  # a malformed TOC only costs the better titles
-        labels = {}
+        labels, parts = {}, {}
     out: list[str | None] = []
     for s in book.starts:
         title: str | None
@@ -504,7 +513,54 @@ def start_titles(book: Book) -> list[str | None]:
         else:
             title = s.title
         out.append(display_title(title) if title else None)
+    # Numbering that restarts in each part ("One" under Part One and again under
+    # Part Two) gives the same title twice; the part tells them apart. Named
+    # chapters are unique already and keep their names.
+    named = [t for t in out if t]
+    if len(named) != len(set(named)):
+        out = [f"{parts[s.spine]}, {t}"
+               if t and s.source != "heading" and s.spine in parts and chapter_number(t) is not None else t
+               for s, t in zip(book.starts, out)]
     return out
+
+
+def _toc_structure(book: Book, entries: list[tuple[int, str]], targeted: set[int],
+                   labels: dict[int, str]) -> tuple[dict[int, str], dict[int, str]]:
+    """(labels with divider titles carried forward, the TOC part each labelled spine sits in).
+
+    Some books put a chapter's TOC entry on a near-empty divider page (the title
+    set as an image) and the narrated text a page or two later, so the start
+    found in the text has no label of its own. Carry the divider's label to the
+    next start, but never across another TOC entry, never from a part divider
+    (the part's first chapter has its own entry), and never before the first
+    chapter label, so a cover or title page doesn't name chapter one.
+    """
+    starts = sorted({s.spine for s in book.starts})
+    carried = dict(labels)
+    parts: dict[int, str] = {}
+    part: str | None = None
+    seen_chapter = False
+    for index, label in entries:
+        if _PART.match(label):
+            part = label
+            continue
+        if part:
+            parts[index] = part
+        if index in starts:
+            seen_chapter = True
+            continue
+        doc = book.docs.get(index)
+        if not seen_chapter or doc is None or len(doc.text.strip()) >= MIN_CONTENT_CHARS:
+            continue
+        following = next((s for s in starts if s > index), None)
+        if following is None or following in carried:
+            continue
+        if any(index < t <= following for t in targeted):
+            continue
+        carried[following] = label
+        if part:
+            parts[following] = part
+    return carried, parts
 
 
 def rename(cfg: Config, book: Book, spans: list[tuple[int, int]], known: dict[int, float],
@@ -559,6 +615,17 @@ def rename(cfg: Config, book: Book, spans: list[tuple[int, int]], known: dict[in
     return renamed_titles(book.chapters, {**named, **filled})
 
 
+def start_anchor(book: Book) -> tuple[int, float]:
+    """Second 0 of the audio, pinned to the first chapter start rather than the first character.
+
+    The narration opens on the first chapter; the cover, title page and contents
+    before it are never read. Pinning second 0 to character 0 made a book with
+    10,000 characters of front matter look as if it had been read at ten times
+    its real speed, and every estimate built on that rate landed chapters late.
+    """
+    return (book.pos(book.starts[0]), 0.0) if book.starts else (0, 0.0)
+
+
 def propose(cfg: Config, abs_client: AbsClient, query: str) -> int:
     book = find_book(cfg, abs_client, query)
     remembered = remembered_times(book)
@@ -566,7 +633,7 @@ def propose(cfg: Config, abs_client: AbsClient, query: str) -> int:
     # Only measured points. The end of the audio is deliberately not an anchor:
     # an ebook routinely carries matter the audiobook never reads, so the last
     # character is not the last second. It stays a bound, applied in the probe.
-    anchors = [(0, 0.0)]
+    anchors = [start_anchor(book)]
     anchors += [(book.pos(book.starts[k]), t) for k, t in cached.items()]
     anchors += entry_anchors(cfg, book)
     anchors = sorted(set(anchors))
