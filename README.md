@@ -394,6 +394,7 @@ day, which means the two sides disagree about which is further, and repeated
 | `CONCORDANCE_ALIGN_END_MARGIN` | `300` | Extra audio after each chunk's estimated end, in seconds |
 | `CONCORDANCE_ALIGN_END_SLACK` | `2400` | How far past a group's end the last words may be sought, in seconds, when the chapter list puts that end early. `0` restores a hard boundary |
 | `CONCORDANCE_ALIGN_BATCH_SIZE` | `1` | Emission batch size; higher is a little faster and uses much more memory |
+| `CONCORDANCE_ALIGN_QUANT` | `none` | `int8` quantizes the model: about 20% faster, word timings within a frame of full precision, about 500 MB more peak memory (held back from the chunking budget) |
 | `CONCORDANCE_ALIGNER_THREADS` | torch default | CPU threads per job |
 | `CONCORDANCE_ALIGNER_CPU_SHARES` | `1024` | Raise (e.g. `26192`) to outrank other containers |
 | `CONCORDANCE_ALIGN_DEADLINE` | none | `HH:MM`; no alignment job starts after this time, or if it wouldn't finish by it |

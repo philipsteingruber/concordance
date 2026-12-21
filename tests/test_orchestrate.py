@@ -176,6 +176,10 @@ class DockerCommandTest(unittest.TestCase):
         with unittest.mock.patch.dict("os.environ", {"CONCORDANCE_ALIGN_CHUNK_SECONDS": "900"}):
             self.assertIn("CONCORDANCE_ALIGN_CHUNK_SECONDS=900", self.command())
 
+    def test_forwards_the_quantization_setting_to_the_worker(self):
+        with unittest.mock.patch.dict("os.environ", {"CONCORDANCE_ALIGN_QUANT": "int8"}):
+            self.assertIn("CONCORDANCE_ALIGN_QUANT=int8", self.command())
+
     def test_forwards_no_worker_tuning_that_is_unset(self):
         with unittest.mock.patch.dict("os.environ", {"CONCORDANCE_ALIGN_CHUNK_SECONDS": ""}):
             self.assertFalse(any(arg.startswith("CONCORDANCE_ALIGN_CHUNK_SECONDS") for arg in self.command()))

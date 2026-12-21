@@ -1,7 +1,11 @@
+import contextlib
+import io
 import unittest
+import unittest.mock
 from pathlib import Path
 
-from concordance.aligner import (alnum_count, drop_untokenizable, estimate_peak_mb,
+from concordance.aligner import (QUANT_OVERHEAD_MB, _parse_args, aligner_metadata, alnum_count,
+                                 drop_untokenizable, effective_budget_mb, estimate_peak_mb,
                                  next_piece, overlapping_pieces, restore_untokenizable,
                                  viterbi_mb, whole_frames)
 
@@ -137,6 +141,40 @@ class UntokenizableWordTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class QuantizationSettingsTest(unittest.TestCase):
+    ARGV = ["--book-file", "b.kepub", "--fmt", "kepub", "--spines", "3-3",
+            "--audio-manifest", "m.json", "--start", "0", "--end", "60",
+            "--calibre-id", "7", "--library-item-id", "item", "--chapters", "2-2"]
+
+    def parse(self, env_value):
+        with unittest.mock.patch.dict("os.environ", {"CONCORDANCE_ALIGN_QUANT": env_value}):
+            return _parse_args(self.ARGV)
+
+    def test_aligns_at_full_precision_when_no_quantization_is_configured(self):
+        self.assertEqual(self.parse("").quant, "none")
+
+    def test_takes_the_quantization_from_the_environment(self):
+        self.assertEqual(self.parse("int8").quant, "int8")
+
+    def test_rejects_an_unknown_quantization(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            self.parse("fp16")
+
+    def test_leaves_the_whole_memory_budget_to_a_full_precision_model(self):
+        self.assertEqual(effective_budget_mb(3600.0, "none"), 3600.0)
+
+    def test_holds_back_the_quantization_overhead_from_an_int8_budget(self):
+        self.assertEqual(effective_budget_mb(3600.0, "int8"), 3600.0 - QUANT_OVERHEAD_MB["int8"])
+
+    def test_keeps_full_precision_metadata_identical_to_existing_cache_entries(self):
+        self.assertEqual(aligner_metadata("abc", "none"),
+                         {"name": "ctc-forced-aligner", "model": "MahmoudAshraf/mms-300m-1130-forced-aligner",
+                          "commit": "abc"})
+
+    def test_marks_an_int8_entry_with_its_quantization(self):
+        self.assertEqual(aligner_metadata("abc", "int8")["quant"], "int8")
 
 
 class ChunkedWindowEndTest(unittest.TestCase):

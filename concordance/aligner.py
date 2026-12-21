@@ -142,6 +142,42 @@ def estimate_peak_mb(audio_seconds: float, alnum_chars: int) -> float:
     return max(emissions_phase, retained + VITERBI_SAFETY * viterbi_mb(audio_seconds, alnum_chars))
 
 
+# --- quantization ------------------------------------------------------------
+#
+# int8 dynamic quantization of the model's Linear layers (measured 2026-12-21 on
+# a 6-core AVX2 CPU without VNNI): emissions 18-21% faster, word starts within one 20 ms
+# frame of fp32 at p99 on three real groups. Quantizing in place still raised the
+# peak by ~450 MB over fp32 (2,873 vs 2,421 MB), which the fitted memory model
+# above doesn't know about, so it comes off the chunking budget instead.
+QUANT_OVERHEAD_MB = {"none": 0.0, "int8": 500.0}
+
+
+def effective_budget_mb(budget_mb: float, quant: str) -> float:
+    """The budget left for `estimate_peak_mb` once the quantization overhead is held back."""
+    return budget_mb - QUANT_OVERHEAD_MB[quant]
+
+
+def aligner_metadata(commit: str, quant: str) -> dict:
+    """The cache entry's `aligner` block. fp32 entries keep the pre-quantization shape."""
+    meta = {"name": "ctc-forced-aligner", "model": MODEL_ID, "commit": commit}
+    if quant != "none":
+        meta["quant"] = quant
+    return meta
+
+
+def quantize(model, quant: str):
+    """Quantize the model's Linear layers in place, freeing the fp32 weights."""
+    if quant == "none":
+        return model
+    import gc
+
+    import torch
+
+    torch.ao.quantization.quantize_dynamic(model, {torch.nn.Linear}, dtype=torch.qint8, inplace=True)
+    gc.collect()
+    return model
+
+
 def alnum_count(text: str) -> int:
     return sum(ch.isalnum() for ch in text)
 
@@ -362,6 +398,9 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
                     help="emission batch size; 1 uses ~40%% less memory than 4 for ~13%% more time")
     ap.add_argument("--threads", type=int, default=int(env_number("CONCORDANCE_ALIGNER_THREADS", 0, int)),
                     help="torch CPU threads (default: CONCORDANCE_ALIGNER_THREADS, or torch's own choice)")
+    ap.add_argument("--quant", default=os.environ.get("CONCORDANCE_ALIGN_QUANT", "").strip() or "none",
+                    help="model quantization: none (fp32) or int8 (faster, ~500 MB more peak memory); "
+                         "default: CONCORDANCE_ALIGN_QUANT")
     ap.add_argument("--aligner-commit", default="unknown")
     ap.add_argument("--no-save", action="store_true")
     ap.add_argument("--memory-budget-mb", type=float,
@@ -377,7 +416,10 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
                          "hard boundary)")
     ap.add_argument("--force-chunks", action="store_true",
                     help="chunk even when a single pass fits (for testing)")
-    return ap.parse_args(argv)
+    args = ap.parse_args(argv)
+    if args.quant not in QUANT_OVERHEAD_MB:
+        ap.error(f"--quant must be one of {', '.join(QUANT_OVERHEAD_MB)} (got {args.quant!r})")
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -398,7 +440,10 @@ def main(argv: list[str] | None = None) -> int:
     stats: dict = {}
     t0 = time.time()
     model, tokenizer = load_alignment_model("cpu", dtype=torch.float32)
+    model = quantize(model, args.quant)
+    stats["quant"] = args.quant
     stats["model_load_s"] = round(time.time() - t0, 1)
+    budget_mb = effective_budget_mb(args.memory_budget_mb, args.quant)
 
     items = spine_documents(args.book_file)
     first, last = args.spines
@@ -408,13 +453,13 @@ def main(argv: list[str] | None = None) -> int:
     manifest = [(Path(f["path"]), float(f["duration"])) for f in json.loads(args.audio_manifest.read_text())]
     stats["audio_seconds"] = round(args.end - args.start, 1)
     stats["estimated_peak_mb"] = round(estimate_peak_mb(args.end - args.start, alnum_count(group_text)))
-    chunked = args.force_chunks or stats["estimated_peak_mb"] > args.memory_budget_mb
+    chunked = args.force_chunks or stats["estimated_peak_mb"] > budget_mb
     stats["mode"] = "chunked" if chunked else "single"
 
     t = time.time()
     if chunked:
         words = align_chunked(model, tokenizer, manifest, group_text, args.start, args.end,
-                              args.memory_budget_mb, args.chunk_seconds, args.end_margin,
+                              budget_mb, args.chunk_seconds, args.end_margin,
                               args.batch_size, stats, args.end_slack)
     else:
         # Same short-window problem as the chunked path's last piece: `args.end`
@@ -435,10 +480,10 @@ def main(argv: list[str] | None = None) -> int:
             if not hit_wall:
                 break
             span_end = min(args.end + args.end_slack, span_end + max(args.end_margin, 60.0))
-            if estimate_peak_mb(span_end - args.start, alnum_count(group_text)) > args.memory_budget_mb:
+            if estimate_peak_mb(span_end - args.start, alnum_count(group_text)) > budget_mb:
                 stats["mode"] = "chunked-after-wall"
                 words = align_chunked(model, tokenizer, manifest, group_text, args.start, args.end,
-                                      args.memory_budget_mb, args.chunk_seconds, args.end_margin,
+                                      budget_mb, args.chunk_seconds, args.end_margin,
                                       args.batch_size, stats, args.end_slack)
                 break
         if len(attempts) > 1:
@@ -448,7 +493,7 @@ def main(argv: list[str] | None = None) -> int:
     stats["words"] = len(words)
     stats["mean_score"] = round(sum(w["score"] for w in words) / max(1, len(words)), 4)
 
-    aligner = {"name": "ctc-forced-aligner", "model": MODEL_ID, "commit": args.aligner_commit}
+    aligner = aligner_metadata(args.aligner_commit, args.quant)
     key = GroupKey(calibre_book_id=args.calibre_id, library_item_id=args.library_item_id,
                    fmt=args.fmt, first_spine=first, last_spine=last,
                    first_chapter=args.chapters[0], last_chapter=args.chapters[1])
