@@ -683,11 +683,21 @@ class ProbeCpuSharesTest(unittest.TestCase):
 class TimingSampleTest(unittest.TestCase):
     """Which ABS chapters `check` listens to when it measures whether the marks are late."""
 
-    def test_spreads_a_long_book_over_a_handful_of_chapters_ending_with_the_last(self):
+    def test_spreads_a_long_book_sample_evenly_up_to_its_last_chapter(self):
         abs_chapters = chapters(*[(i * 600.0, (i + 1) * 600.0) for i in range(20)])
         times = [i * 600.0 + 40.0 for i in range(20)]
         sample = chapters_mod.timing_sample(abs_chapters, times)
-        self.assertEqual(sample, [(0, 0), (4, 4), (8, 8), (11, 11), (15, 15), (19, 19)])
+        self.assertEqual(sample, [(1, 1), (5, 5), (8, 8), (12, 12), (15, 15), (19, 19)])
+
+    def test_passes_over_a_chapter_marked_too_early_in_the_audio_to_be_late(self):
+        abs_chapters = chapters((0.0, 600.0), (600.0, 1200.0))
+        sample = chapters_mod.timing_sample(abs_chapters, [5.0, 610.0])
+        self.assertEqual(sample, [(1, 1)])
+
+    def test_passes_over_chapters_that_are_slices_due_for_splitting(self):
+        abs_chapters = chapters((0.0, 600.0), (600.0, 1200.0), (1200.0, 1800.0))
+        sample = chapters_mod.timing_sample(abs_chapters, [5.0, 610.0, 900.0, 1210.0], skip={1})
+        self.assertEqual(sample, [(2, 3)])
 
     def test_passes_over_a_short_credits_chapter(self):
         abs_chapters = chapters((0.0, 60.0), (60.0, 660.0), (660.0, 1260.0))
@@ -695,9 +705,9 @@ class TimingSampleTest(unittest.TestCase):
         self.assertEqual(sample, [(1, 0), (2, 1)])
 
     def test_pairs_an_ebook_start_with_one_abs_chapter_only(self):
-        abs_chapters = chapters((0.0, 600.0), (600.0, 1200.0), (1200.0, 1800.0))
-        sample = chapters_mod.timing_sample(abs_chapters, [10.0, 1000.0])
-        self.assertEqual(sample, [(0, 0), (1, 1)])
+        abs_chapters = chapters((0.0, 600.0), (600.0, 1200.0), (1200.0, 1800.0), (1800.0, 2400.0))
+        sample = chapters_mod.timing_sample(abs_chapters, [10.0, 1000.0, 1850.0])
+        self.assertEqual(sample, [(1, 1), (3, 2)])
 
 
 class TimingWindowTest(unittest.TestCase):

@@ -9,7 +9,7 @@ same apart from a number ("001" … "041"), chapters it leaves alone are renamed
 after the ebook chapter whose opening is found at their start, without moving any
 boundary (see `chaptertitles`). Meant for ad hoc use, one book at a time:
 
-    concordance-chapters check   <calibre id | title>   # instant: is this book affected?
+    concordance-chapters check   <calibre id | title>   # is this book affected? are its marks late?
     concordance-chapters propose <book>                 # find the times; writes nothing
     concordance-chapters apply   <book>                 # back up ABS's list, write the proposal
     concordance-chapters restore <book>                 # put the latest backup back
@@ -160,7 +160,7 @@ def regions(chapters: list[Chapter], times: list[float]) -> list[tuple[int, int]
     return out
 
 
-def timing_sample(chapters: list[Chapter], times: list[float],
+def timing_sample(chapters: list[Chapter], times: list[float], skip: set[int] | None = None,
                   limit: int = TIMING_SAMPLE) -> list[tuple[int, int]]:
     """(ABS chapter index, ebook start index) pairs whose openings `check` measures.
 
@@ -169,12 +169,19 @@ def timing_sample(chapters: list[Chapter], times: list[float],
     kept, spread evenly over the book and always including the last: a release
     edited after its chapter table was made drifts further with every edit, so
     the end of the book is where late marks show most.
+
+    Passed over: credits-length chapters; a mark too early in the audio to be late
+    (it would also put the opening against the window's start, where the probe
+    refuses it); and `skip`, the slices due for splitting. A slice's mark falls
+    mid-chapter, so the nearest ebook opening is some minutes before it and would
+    read as a late mark.
     """
+    if not times:
+        return []
     pairs: list[tuple[int, int]] = []
     for i, c in enumerate(chapters):
-        if not times:
-            break
-        if c.duration < TIMING_MIN_CHAPTER_SECONDS:
+        if (c.duration < TIMING_MIN_CHAPTER_SECONDS or c.start <= LATE_MARK_SECONDS
+                or (skip and i in skip)):
             continue
         k = min(range(len(times)), key=lambda j: abs(times[j] - c.start))
         if pairs and k <= pairs[-1][1]:
@@ -479,7 +486,7 @@ def check(cfg: Config, abs_client: AbsClient, query: str) -> int:
         named = sum(1 for t in ebook_titles if t)
         print(f"ABS names are generic: `propose` will try to rename the {len(book.chapters) - len(split)} "
               f"unsplit chapters from the ebook's {named} titled chapters, without moving any boundary.")
-    check_timing(cfg, book, times)
+    check_timing(cfg, book, times, split)
     return 0
 
 
@@ -489,14 +496,14 @@ def _lateness(offset: float) -> str:
     return f"mark {abs(offset):.0f} s {'late' if offset > 0 else 'early'}"
 
 
-def check_timing(cfg: Config, book: Book, times: list[float]) -> None:
+def check_timing(cfg: Config, book: Book, times: list[float], split: set[int]) -> None:
     """Listen for a few chapter openings and say whether the marks run late.
 
     A late mark puts its chapter's opening in the previous alignment window, where
     it matches nothing, so every affected chapter loses its first minutes of sync.
     The fix is to retime the marks before aligning, which this only reports.
     """
-    pairs = timing_sample(book.chapters, times)
+    pairs = timing_sample(book.chapters, times, skip=split)
     if not pairs:
         print("Mark timing not checked: no ABS chapter could be paired with an ebook chapter.")
         return
