@@ -80,6 +80,18 @@ OPENING_WORDS = 30
 # re-estimates from everything confirmed so far.
 RENAME_ROUNDS = 3
 RECENT_LISTENING = timedelta(hours=24)
+# `check` measures this many chapter openings to tell whether the release's marks
+# are late. A late mark costs alignment the opening of its chapter; one release's
+# marks ran 55-292 s late from its fourth chapter on.
+TIMING_SAMPLE = 6
+TIMING_MIN_CHAPTER_SECONDS = 180.0   # shorter ABS chapters are credits, not story
+# A chapter opening this far before its mark means the marks are late.
+LATE_MARK_SECONDS = 20.0
+# The measuring window reaches this far before a mark (and a minute past it). It has
+# to clear the largest drift seen so far, because the probe rejects a match pinned
+# to the window's edge.
+TIMING_LOOKBACK_SECONDS = 360.0
+TIMING_LOOKAHEAD_SECONDS = 60.0
 
 
 @dataclass
@@ -146,6 +158,52 @@ def regions(chapters: list[Chapter], times: list[float]) -> list[tuple[int, int]
         else:
             out.append((i, i))
     return out
+
+
+def timing_sample(chapters: list[Chapter], times: list[float],
+                  limit: int = TIMING_SAMPLE) -> list[tuple[int, int]]:
+    """(ABS chapter index, ebook start index) pairs whose openings `check` measures.
+
+    Each ABS chapter is paired with the ebook start estimated nearest its mark,
+    keeping the pairs strictly increasing in the ebook. At most `limit` pairs are
+    kept, spread evenly over the book and always including the last: a release
+    edited after its chapter table was made drifts further with every edit, so
+    the end of the book is where late marks show most.
+    """
+    pairs: list[tuple[int, int]] = []
+    for i, c in enumerate(chapters):
+        if not times:
+            break
+        if c.duration < TIMING_MIN_CHAPTER_SECONDS:
+            continue
+        k = min(range(len(times)), key=lambda j: abs(times[j] - c.start))
+        if pairs and k <= pairs[-1][1]:
+            continue
+        pairs.append((i, k))
+    if len(pairs) <= limit:
+        return pairs
+    return [pairs[round(j * (len(pairs) - 1) / (limit - 1))] for j in range(limit)]
+
+
+def timing_window(chapter: Chapter, total: float) -> tuple[float, float]:
+    """The audio searched for a chapter's opening when measuring its mark."""
+    return (max(0.0, chapter.start - TIMING_LOOKBACK_SECONDS),
+            min(total, chapter.start + TIMING_LOOKAHEAD_SECONDS))
+
+
+@dataclass
+class MarkTiming:
+    """How a release's chapter marks sit against the narration, from measured openings."""
+    offsets: dict[int, float]      # ABS chapter index -> mark minus opening; positive is late
+    first_late: int | None         # first chapter whose mark is late, if any
+    late_by: float                 # the largest lateness found, 0 when none is late
+
+
+def mark_timing(chapters: list[Chapter], openings: dict[int, float | None]) -> MarkTiming:
+    """Judge the marks from where chapters were heard to open (None: not found)."""
+    offsets = {i: chapters[i].start - t for i, t in sorted(openings.items()) if t is not None}
+    late = [i for i, offset in offsets.items() if offset > LATE_MARK_SECONDS]
+    return MarkTiming(offsets, late[0] if late else None, max((offsets[i] for i in late), default=0.0))
 
 
 def was_note(old: list[Chapter], new: dict) -> str:
@@ -421,7 +479,49 @@ def check(cfg: Config, abs_client: AbsClient, query: str) -> int:
         named = sum(1 for t in ebook_titles if t)
         print(f"ABS names are generic: `propose` will try to rename the {len(book.chapters) - len(split)} "
               f"unsplit chapters from the ebook's {named} titled chapters, without moving any boundary.")
+    check_timing(cfg, book, times)
     return 0
+
+
+def _lateness(offset: float) -> str:
+    if round(offset) == 0:
+        return "mark on time"
+    return f"mark {abs(offset):.0f} s {'late' if offset > 0 else 'early'}"
+
+
+def check_timing(cfg: Config, book: Book, times: list[float]) -> None:
+    """Listen for a few chapter openings and say whether the marks run late.
+
+    A late mark puts its chapter's opening in the previous alignment window, where
+    it matches nothing, so every affected chapter loses its first minutes of sync.
+    The fix is to retime the marks before aligning, which this only reports.
+    """
+    pairs = timing_sample(book.chapters, times)
+    if not pairs:
+        print("Mark timing not checked: no ABS chapter could be paired with an ebook chapter.")
+        return
+    print(f"\nMark timing: listening for {len(pairs)} chapter openings.", flush=True)
+    targets = [{"id": i, "pos": book.pos(book.starts[k]), "text": opening_text(book, book.starts[k]),
+                "windows": [list(timing_window(book.chapters[i], book.duration))]}
+               for i, k in pairs]
+    openings: dict[int, float | None] = {i: None for i, _ in pairs}
+    for r in _run_probe(cfg, book, [start_anchor(book)], targets):
+        if r.get("status") == "confirmed" and r.get("time") is not None:
+            openings[int(r["id"])] = float(r["time"])
+    timing = mark_timing(book.chapters, openings)
+    for i, t in openings.items():
+        c = book.chapters[i]
+        heard = (f"opens {_fmt(t):>8}, {_lateness(timing.offsets[i])}" if t is not None
+                 else "opening not found")
+        print(f"  {c.title[:40]:40} mark {_fmt(c.start):>8}  {heard}")
+    if not timing.offsets:
+        print("Mark timing couldn't be checked: no chapter opening was found.")
+    elif timing.first_late is not None:
+        print(f"Marks run late, by up to {timing.late_by:.0f} s from "
+              f"{book.chapters[timing.first_late].title} on. Alignment loses the opening of every "
+              f"affected chapter until the marks are retimed (a proposal, then `apply`).")
+    else:
+        print("Marks match the narration.")
 
 
 def _run_probe(cfg: Config, book: Book, anchors: list[tuple[int, float]],

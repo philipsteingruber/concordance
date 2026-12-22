@@ -678,3 +678,56 @@ class ProbeCpuSharesTest(unittest.TestCase):
 
     def test_runs_the_probe_at_the_cpu_shares_given_on_the_command_line(self):
         self.assertEqual(self.probe_cpu_shares("--cpu-shares", "26192"), "26192")
+
+
+class TimingSampleTest(unittest.TestCase):
+    """Which ABS chapters `check` listens to when it measures whether the marks are late."""
+
+    def test_spreads_a_long_book_over_a_handful_of_chapters_ending_with_the_last(self):
+        abs_chapters = chapters(*[(i * 600.0, (i + 1) * 600.0) for i in range(20)])
+        times = [i * 600.0 + 40.0 for i in range(20)]
+        sample = chapters_mod.timing_sample(abs_chapters, times)
+        self.assertEqual(sample, [(0, 0), (4, 4), (8, 8), (11, 11), (15, 15), (19, 19)])
+
+    def test_passes_over_a_short_credits_chapter(self):
+        abs_chapters = chapters((0.0, 60.0), (60.0, 660.0), (660.0, 1260.0))
+        sample = chapters_mod.timing_sample(abs_chapters, [90.0, 690.0])
+        self.assertEqual(sample, [(1, 0), (2, 1)])
+
+    def test_pairs_an_ebook_start_with_one_abs_chapter_only(self):
+        abs_chapters = chapters((0.0, 600.0), (600.0, 1200.0), (1200.0, 1800.0))
+        sample = chapters_mod.timing_sample(abs_chapters, [10.0, 1000.0])
+        self.assertEqual(sample, [(0, 0), (1, 1)])
+
+
+class TimingWindowTest(unittest.TestCase):
+    """The audio `check` searches for a chapter's opening: mostly before the mark,
+    where late marks hide it."""
+
+    def test_reaches_far_further_before_the_mark_than_after_it(self):
+        self.assertEqual(chapters_mod.timing_window(Chapter(5, "x", 1000.0, 1600.0), 5000.0), (640.0, 1060.0))
+
+    def test_stops_at_the_start_of_the_audio(self):
+        self.assertEqual(chapters_mod.timing_window(Chapter(2, "x", 100.0, 700.0), 5000.0), (0.0, 160.0))
+
+    def test_stops_at_the_end_of_the_audio(self):
+        window = chapters_mod.timing_window(Chapter(9, "x", 4980.0, 5000.0), 5000.0)
+        self.assertEqual(window, (4620.0, 5000.0))
+
+
+class MarkTimingTest(unittest.TestCase):
+    """The verdict `check` gives on whether a release's chapter marks are late."""
+
+    abs_chapters = chapters((0.0, 600.0), (600.0, 1200.0), (1200.0, 1800.0), (1800.0, 2400.0))
+
+    def test_reports_the_largest_lateness_from_the_first_late_chapter(self):
+        timing = chapters_mod.mark_timing(self.abs_chapters, {0: 0.5, 1: 545.0, 2: 1090.0, 3: None})
+        self.assertEqual((timing.first_late, timing.late_by), (1, 110.0))
+
+    def test_finds_no_late_chapter_when_every_opening_sits_near_its_mark(self):
+        timing = chapters_mod.mark_timing(self.abs_chapters, {0: 0.5, 1: 590.0, 2: 1215.0})
+        self.assertIsNone(timing.first_late)
+
+    def test_measures_nothing_when_no_opening_was_found(self):
+        timing = chapters_mod.mark_timing(self.abs_chapters, {1: None, 2: None})
+        self.assertEqual(timing.offsets, {})

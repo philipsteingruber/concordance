@@ -244,13 +244,14 @@ ever have is decided before the first sync runs.
    instead.
 3. **Look at the audiobook's chapter marks:**
    [`concordance-chapters check <id>`](#fixing-chapter-marks-in-audiobookshelf).
-   This costs nothing and it's the largest single improvement available for a
+   It takes a few minutes and it's the largest single improvement available for a
    book that isn't aligned yet: a position inside a 70-minute slice is placed
    proportionally, so it lands a minute or two out, where a real 10-minute
    chapter lands within about 12 seconds. If `check` says the book qualifies,
    run `propose`, read what it found, then `apply`. `check` also says whether
    the chapter names are generic (`001`, `<title> - 001`), in which case the
-   same three commands rename them from the ebook.
+   same three commands rename them from the ebook, and whether the marks run
+   late (see [Late chapter marks](#late-chapter-marks)).
 4. **Read past the front matter.** Opening the book isn't enough. A position on
    the title page, the table of contents or the dedication is in part of the
    ebook that has no audio to match it, so it belongs to no chapter group, and
@@ -293,14 +294,15 @@ chapter actually heard at that chapter's start. Doing it once permanently improv
 book, and it reuses chapter times the nightly alignment already found:
 
 ```bash
-concordance-chapters check 561      # instant: ABS chapters vs real chapters, per ABS chapter
+concordance-chapters check 561      # ABS chapters vs real chapters, and whether the marks run late
 concordance-chapters propose 561    # locate each real chapter in the audio; writes nothing
 concordance-chapters apply 561      # back up ABS's chapter list, then write the proposal
 concordance-chapters restore 561    # put the latest backup back
 ```
 
 Without `pip install`, run `python3 -m concordance.chapters <action> <book>` from
-the repository. `check` costs nothing; `propose` is the slow step — measured at
+the repository. `check` listens for up to six chapter openings, a few minutes in
+all; `propose` is the slow step — measured at
 36 seconds to 7 minutes of CPU per chapter it has to locate, median about two
 and a half minutes. A chapter close behind a known one is quick; one the
 estimate has to reach a long way for is not.
@@ -350,6 +352,25 @@ list back if a proposal turns out wrong.
   ABS's `POST /api/items/<id>/chapters`, so no restart is needed. ABS stores the
   list in the item's metadata file, which a library rescan applies last, so the
   new chapters survive rescans. Backups go to `~/.cache/concordance/chapters/`.
+
+### Late chapter marks
+
+Some releases carry a chapter table that was made before the recording was last
+edited, so from some chapter on every mark sits a minute or more after the words
+it should precede. One release ran 55 to 292 seconds late, growing in steps. The
+aligner's window for a chapter starts at its mark, so the opening of each
+affected chapter falls into the previous window, matches nothing there, and is
+crammed into the first seconds of its own window. Sync then has nothing usable
+for the first minutes of those chapters.
+
+`check` catches this by listening for up to six chapter openings spread across
+the book, in a window reaching six minutes before each mark, and reports how far
+each mark sits from its opening. An opening more than 20 seconds before its mark
+counts as late. `check` only reports: there is no command that retimes marks
+yet. To fix a late book, measure every affected chapter's opening and write a
+proposal by hand in `~/.cache/concordance/chapters/<item>-proposal.json`, with
+each mark half a second before its opening, then `apply` it. Do this before the
+chapters are aligned, or align them again afterwards.
 
 ## Monitoring
 
