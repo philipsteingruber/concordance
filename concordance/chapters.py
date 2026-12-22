@@ -92,6 +92,8 @@ LATE_MARK_SECONDS = 20.0
 # to the window's edge.
 TIMING_LOOKBACK_SECONDS = 360.0
 TIMING_LOOKAHEAD_SECONDS = 60.0
+# Fewer openings heard than this, and none late, says nothing either way.
+TIMING_MIN_FOUND = 3
 
 
 @dataclass
@@ -174,7 +176,9 @@ def timing_sample(chapters: list[Chapter], times: list[float], skip: set[int] | 
     (it would also put the opening against the window's start, where the probe
     refuses it); and `skip`, the slices due for splitting. A slice's mark falls
     mid-chapter, so the nearest ebook opening is some minutes before it and would
-    read as a late mark.
+    read as a late mark. Also passed over: a chapter whose nearest ebook start is
+    estimated outside the audio searched for it, such as a release slice that
+    continues a long chapter and has no opening of its own.
     """
     if not times:
         return []
@@ -184,6 +188,8 @@ def timing_sample(chapters: list[Chapter], times: list[float], skip: set[int] | 
                 or (skip and i in skip)):
             continue
         k = min(range(len(times)), key=lambda j: abs(times[j] - c.start))
+        if not -TIMING_LOOKBACK_SECONDS <= times[k] - c.start <= TIMING_LOOKAHEAD_SECONDS:
+            continue
         if pairs and k <= pairs[-1][1]:
             continue
         pairs.append((i, k))
@@ -211,6 +217,21 @@ def mark_timing(chapters: list[Chapter], openings: dict[int, float | None]) -> M
     offsets = {i: chapters[i].start - t for i, t in sorted(openings.items()) if t is not None}
     late = [i for i, offset in offsets.items() if offset > LATE_MARK_SECONDS]
     return MarkTiming(offsets, late[0] if late else None, max((offsets[i] for i in late), default=0.0))
+
+
+def timing_verdict(chapters: list[Chapter], timing: MarkTiming, sampled: int) -> str:
+    """The closing line of `check`'s timing report, for `sampled` chapters listened to."""
+    found = len(timing.offsets)
+    if timing.first_late is not None:
+        return (f"Marks run late, by up to {timing.late_by:.0f} s from {chapters[timing.first_late].title} "
+                f"on. Alignment loses the opening of every affected chapter until the marks are "
+                f"retimed (a proposal, then `apply`).")
+    if not found:
+        return "Mark timing couldn't be checked: no chapter opening was found."
+    if found < TIMING_MIN_FOUND:
+        return (f"Mark timing inconclusive: only {found} of {sampled} openings found, "
+                f"too few to tell whether the marks run late.")
+    return f"Marks match the narration ({found} of {sampled} openings found)."
 
 
 def was_note(old: list[Chapter], new: dict) -> str:
@@ -521,14 +542,7 @@ def check_timing(cfg: Config, book: Book, times: list[float], split: set[int]) -
         heard = (f"opens {_fmt(t):>8}, {_lateness(timing.offsets[i])}" if t is not None
                  else "opening not found")
         print(f"  {c.title[:40]:40} mark {_fmt(c.start):>8}  {heard}")
-    if not timing.offsets:
-        print("Mark timing couldn't be checked: no chapter opening was found.")
-    elif timing.first_late is not None:
-        print(f"Marks run late, by up to {timing.late_by:.0f} s from "
-              f"{book.chapters[timing.first_late].title} on. Alignment loses the opening of every "
-              f"affected chapter until the marks are retimed (a proposal, then `apply`).")
-    else:
-        print("Marks match the narration.")
+    print(timing_verdict(book.chapters, timing, len(pairs)))
 
 
 def _run_probe(cfg: Config, book: Book, anchors: list[tuple[int, float]],

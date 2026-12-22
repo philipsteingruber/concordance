@@ -368,7 +368,10 @@ the book, in a window reaching six minutes before each mark, and reports how far
 each mark sits from its opening. An opening more than 20 seconds before its mark
 counts as late. Slices that `check` would split are left out, because their
 marks fall mid-chapter and the nearest opening would look like a late mark;
-split first, then run `check` again. `check` only reports: there is no command that retimes marks
+split first, then run `check` again. So are chapters with no ebook chapter start
+estimated near their mark, such as a release slice that continues a long chapter.
+With fewer than three openings found and none late, `check` calls the result
+inconclusive rather than clean. `check` only reports: there is no command that retimes marks
 yet. To fix a late book, measure every affected chapter's opening and write a
 proposal by hand in `~/.cache/concordance/chapters/<item>-proposal.json`, with
 each mark half a second before its opening, then `apply` it. Do this before the

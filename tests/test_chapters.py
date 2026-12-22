@@ -705,9 +705,14 @@ class TimingSampleTest(unittest.TestCase):
         self.assertEqual(sample, [(1, 0), (2, 1)])
 
     def test_pairs_an_ebook_start_with_one_abs_chapter_only(self):
-        abs_chapters = chapters((0.0, 600.0), (600.0, 1200.0), (1200.0, 1800.0), (1800.0, 2400.0))
-        sample = chapters_mod.timing_sample(abs_chapters, [10.0, 1000.0, 1850.0])
+        abs_chapters = chapters((0.0, 950.0), (950.0, 1300.0), (1300.0, 2000.0), (2000.0, 2600.0))
+        sample = chapters_mod.timing_sample(abs_chapters, [10.0, 1000.0, 2050.0])
         self.assertEqual(sample, [(1, 1), (3, 2)])
+
+    def test_passes_over_a_slice_whose_nearest_ebook_start_lies_outside_the_audio_searched(self):
+        abs_chapters = chapters((0.0, 1200.0), (1200.0, 2400.0), (2400.0, 3600.0))
+        sample = chapters_mod.timing_sample(abs_chapters, [10.0, 2410.0])
+        self.assertEqual(sample, [(2, 1)])
 
 
 class TimingWindowTest(unittest.TestCase):
@@ -741,3 +746,26 @@ class MarkTimingTest(unittest.TestCase):
     def test_measures_nothing_when_no_opening_was_found(self):
         timing = chapters_mod.mark_timing(self.abs_chapters, {1: None, 2: None})
         self.assertEqual(timing.offsets, {})
+
+
+class TimingVerdictTest(unittest.TestCase):
+    """The closing line of `check`'s timing report."""
+
+    abs_chapters = chapters(*[(i * 600.0, (i + 1) * 600.0) for i in range(6)])
+
+    def verdict(self, openings):
+        timing = chapters_mod.mark_timing(self.abs_chapters, openings)
+        return chapters_mod.timing_verdict(self.abs_chapters, timing, len(openings))
+
+    def test_says_the_marks_match_with_how_many_openings_were_found(self):
+        line = self.verdict({1: 598.0, 2: 1195.0, 3: 1801.0, 4: None, 5: None})
+        self.assertEqual(line, "Marks match the narration (3 of 5 openings found).")
+
+    def test_calls_the_check_inconclusive_when_too_few_openings_were_found(self):
+        line = self.verdict({1: 598.0, 2: None, 3: None, 4: None, 5: None})
+        self.assertEqual(line, "Mark timing inconclusive: only 1 of 5 openings found, "
+                               "too few to tell whether the marks run late.")
+
+    def test_reports_late_marks_from_a_single_late_opening(self):
+        line = self.verdict({1: 598.0, 2: 1100.0, 3: None, 4: None, 5: None})
+        self.assertTrue(line.startswith("Marks run late, by up to 100 s from"))
