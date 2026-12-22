@@ -233,8 +233,40 @@ class RenumberCacheTest(unittest.TestCase):
         self.cache = AlignmentCache(Path(self.dir.name))
         self.key = GroupKey(561, "item", "kepub", 10, 10, 1, 3)
         self.entry = Entry(key=self.key, items=[(10, 0, 100)], audio_start=0.0, audio_end=13000.0,
-                           book_file=fingerprint, audio_file=fingerprint, aligner={}, words=[(0, 4, 1.0, 1.5, -0.1)])
+                           book_file=fingerprint, audio_file=fingerprint, aligner={},
+                           words=[(0, 4, 1.0, 1.5, -0.1), (90, 96, 12990.0, 12999.0, -0.1)])
         self.cache.save(self.entry)
+
+    def save_group(self, chapter: int, audio_start: float, audio_end: float,
+                   words: list[tuple[int, int, float, float, float]]) -> str:
+        """A one-chapter entry for spine 20; returns its cache filename."""
+        from concordance.cache import Entry, FileFingerprint, GroupKey
+        fingerprint = FileFingerprint("x", 1, 2)
+        key = GroupKey(561, "item", "kepub", 20, 20, chapter, chapter)
+        self.cache.save(Entry(key=key, items=[(20, 0, 100)], audio_start=audio_start, audio_end=audio_end,
+                              book_file=fingerprint, audio_file=fingerprint, aligner={}, words=words))
+        return key.filename()
+
+    def retimed(self, ch3_start: float) -> list[dict]:
+        """Chapters 1-3 after a retime that moved chapter 3's mark to `ch3_start`."""
+        return [{"title": "One", "start": 0.0, "end": 1207.0},
+                {"title": "Two", "start": 1207.0, "end": ch3_start},
+                {"title": "Three", "start": ch3_start, "end": 9000.0}]
+
+    def test_keeps_a_group_label_when_an_earlier_next_mark_still_follows_its_last_word(self):
+        name = self.save_group(2, 1207.0, 5392.0, [(0, 4, 1207.5, 1208.0, -0.1), (90, 96, 5389.0, 5390.0, -0.1)])
+        self.renumber(self.retimed(5391.0))
+        self.assertTrue((Path(self.dir.name) / name).exists())
+
+    def test_keeps_a_group_label_when_its_window_runs_a_minute_past_the_new_next_mark(self):
+        name = self.save_group(2, 1207.0, 5392.0, [(0, 4, 1207.5, 1208.0, -0.1), (90, 96, 5329.0, 5330.0, -0.1)])
+        self.renumber(self.retimed(5332.0))
+        self.assertTrue((Path(self.dir.name) / name).exists())
+
+    def test_labels_a_group_without_words_by_its_audio_window(self):
+        self.save_group(2, 1207.0, 5392.0, [])
+        renamed = self.renumber(self.retimed(5332.0))
+        self.assertIn("561/kepub-sp20-20-ch2-2.json.gz -> 561/kepub-sp20-20-ch2-3.json.gz", renamed)
 
     def tearDown(self):
         self.dir.cleanup()

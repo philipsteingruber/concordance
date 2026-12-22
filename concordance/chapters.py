@@ -732,6 +732,12 @@ def renumber_cache(cfg: Config, book: Book, new_chapters: list[dict]) -> list[st
     the nightly planner would look for a name that no longer exists and align the
     same audio again. The audio span and spine range are unchanged, so the entry is
     still valid: only its name needs to follow. Returns the renamed files.
+
+    The new numbers come from where the entry's words were actually spoken, not from
+    its audio window. A retime that moves a mark earlier leaves an old window running
+    past the new mark, and labelling by the window gave the entry the next chapter's
+    number too, so the planner no longer found it. The window is the fallback for an
+    entry without words.
     """
     numbered = [(i, float(c["start"]), float(c["end"]))
                 for i, c in enumerate(new_chapters, start=1)
@@ -745,8 +751,12 @@ def renumber_cache(cfg: Config, book: Book, new_chapters: list[dict]) -> list[st
     for entry in cache.entries_for(book.calibre_id):
         if entry.key.library_item_id != book.item_id:
             continue
-        first = chapter_at(entry.audio_start + 0.5)
-        last = chapter_at(max(entry.audio_start, entry.audio_end - 0.5))
+        if entry.words:
+            spoken_start, spoken_end = entry.words[0][2], entry.words[-1][3]
+        else:
+            spoken_start, spoken_end = entry.audio_start + 0.5, entry.audio_end
+        first = chapter_at(spoken_start)
+        last = chapter_at(max(spoken_start, spoken_end - 0.5))
         if first is None or last is None:
             continue
         new_key = dataclasses.replace(entry.key, first_chapter=first, last_chapter=last)
