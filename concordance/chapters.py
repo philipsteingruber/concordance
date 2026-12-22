@@ -751,12 +751,14 @@ def renumber_cache(cfg: Config, book: Book, new_chapters: list[dict]) -> list[st
     for entry in cache.entries_for(book.calibre_id):
         if entry.key.library_item_id != book.item_id:
             continue
+        # Word records are (char_start, char_end, t_start, t_end, score).
         if entry.words:
             spoken_start, spoken_end = entry.words[0][2], entry.words[-1][3]
         else:
-            spoken_start, spoken_end = entry.audio_start + 0.5, entry.audio_end
-        first = chapter_at(spoken_start)
-        last = chapter_at(max(spoken_start, spoken_end - 0.5))
+            spoken_start, spoken_end = entry.audio_start, entry.audio_end
+        # Half a second of slack on each side, so a word touching a mark keeps its chapter.
+        first = chapter_at(spoken_start + 0.5)
+        last = chapter_at(max(spoken_start + 0.5, spoken_end - 0.5))
         if first is None or last is None:
             continue
         new_key = dataclasses.replace(entry.key, first_chapter=first, last_chapter=last)

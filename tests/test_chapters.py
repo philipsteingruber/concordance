@@ -253,15 +253,17 @@ class RenumberCacheTest(unittest.TestCase):
                 {"title": "Two", "start": 1207.0, "end": ch3_start},
                 {"title": "Three", "start": ch3_start, "end": 9000.0}]
 
-    def test_keeps_a_group_label_when_an_earlier_next_mark_still_follows_its_last_word(self):
-        name = self.save_group(2, 1207.0, 5392.0, [(0, 4, 1207.5, 1208.0, -0.1), (90, 96, 5389.0, 5390.0, -0.1)])
-        self.renumber(self.retimed(5391.0))
-        self.assertTrue((Path(self.dir.name) / name).exists())
+    def test_keeps_a_group_label_when_the_retimed_next_mark_falls_just_after_its_last_word(self):
+        self.save_group(2, 1207.0, 5392.0, [(0, 4, 1207.5, 1208.0, -0.1), (90, 96, 5389.0, 5390.0, -0.1)])
+        self.assertEqual(self.renumber(self.retimed(5391.0)), [])
 
-    def test_keeps_a_group_label_when_its_window_runs_a_minute_past_the_new_next_mark(self):
-        name = self.save_group(2, 1207.0, 5392.0, [(0, 4, 1207.5, 1208.0, -0.1), (90, 96, 5329.0, 5330.0, -0.1)])
-        self.renumber(self.retimed(5332.0))
-        self.assertTrue((Path(self.dir.name) / name).exists())
+    def test_keeps_a_group_label_when_its_window_runs_well_past_the_retimed_next_mark(self):
+        self.save_group(2, 1207.0, 5392.0, [(0, 4, 1207.5, 1208.0, -0.1), (90, 96, 5329.0, 5330.0, -0.1)])
+        self.assertEqual(self.renumber(self.retimed(5332.0)), [])
+
+    def test_keeps_a_group_label_when_its_first_word_starts_just_before_its_mark(self):
+        self.save_group(2, 1207.0, 5392.0, [(0, 4, 1206.8, 1207.3, -0.1), (90, 96, 5329.0, 5330.0, -0.1)])
+        self.assertEqual(self.renumber(self.retimed(5332.0)), [])
 
     def test_labels_a_group_without_words_by_its_audio_window(self):
         self.save_group(2, 1207.0, 5392.0, [])
