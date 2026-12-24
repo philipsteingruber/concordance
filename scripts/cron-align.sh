@@ -29,7 +29,9 @@ mkdir -p "$STATE/runs"
   rc=$?  # capture first: the $(date) below would reset $?
   if [ "$rc" -eq 4 ]; then
     echo "$(date -Is) align already running"
+    rc=0
   else
     echo "=== $(date -Is) align end (exit $rc)"
   fi
 } >> "$STATE/runs/align.log" 2>&1
+exit "$rc"

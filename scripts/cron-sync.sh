@@ -26,3 +26,4 @@ flock -n 9 || exit 0
   rc=$?  # capture first: the $(date) below would reset $?
   echo "=== $(date -Is) sync end (exit $rc)"
 } >> "$STATE/runs/sync-$(date +%Y%m%d).log" 2>&1
+exit "$rc"
